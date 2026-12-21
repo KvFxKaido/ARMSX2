@@ -82,8 +82,20 @@ jobs:
             -Parmsx2.versionName="lab-$sha"
           apk=app/build/outputs/apk/github/release/app-github-release.apk
           test -f "$apk"
-          cp "$apk" "$RUNNER_TEMP/ARMSX2-lab-$sha.apk"
-          sha256sum "$RUNNER_TEMP/ARMSX2-lab-$sha.apk"
+          # Signed here, with the cached key by name. Left to Gradle, two builds that both restored
+          # the cache came out with different certificates, and the second would not install over
+          # the first.
+          bt="$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)"
+          out="$RUNNER_TEMP/ARMSX2-lab-$sha.apk"
+          cp "$apk" "$RUNNER_TEMP/unsigned.apk"
+          zip -qd "$RUNNER_TEMP/unsigned.apk" "META-INF/*" >/dev/null 2>&1 || true
+          "$bt/zipalign" -f -P 16 4 "$RUNNER_TEMP/unsigned.apk" "$RUNNER_TEMP/aligned.apk"
+          "$bt/apksigner" sign --ks ~/.android/debug.keystore --ks-key-alias androiddebugkey \
+            --ks-pass pass:android --key-pass pass:android --in "$RUNNER_TEMP/aligned.apk" --out "$out"
+          echo "Gradle signed with:"; "$bt/apksigner" verify --print-certs "$apk" | grep "SHA-256"
+          echo "Lab key signs with:"; "$bt/apksigner" verify --print-certs "$out" | grep "SHA-256"
+          "$bt/aapt2" dump badging "$out" | grep -q "package: name='com.armsx2.lab'"
+          sha256sum "$out"
 
       - name: Upload APK
         uses: actions/upload-artifact@v7
