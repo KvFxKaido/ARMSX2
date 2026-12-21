@@ -30,8 +30,8 @@
 //   match every row. The recompilers run a host divide, so their two gaps --
 //   the ceiling and the arithmetic -- are pinned as exact tallies instead, for
 //   whoever emits the model there to move. microVU's ceiling closes at
-//   vuClampMode 3 and the macro path's at 4; the arithmetic closes at 4 on
-//   both.
+//   vuClampMode 3, and so does the macro path's for a zero divisor, the rest
+//   of it at 4; the arithmetic closes at 4 on both.
 
 #include <gtest/gtest.h>
 
@@ -280,9 +280,10 @@ TEST(VuDivUnitConsole, OnlyDividedQuotientsSaturateABinadeLowOfTheConsole)
 // took the model unconditionally would pass the mode-4 half on its own.
 //
 // At mode 3 the macro path takes the model where an operand is in exponent
-// 255, and keeps the host's divide everywhere else: 6 rows leave `sat` and 76
-// leave `unit`. What is left there is the zero divisor's ceiling, a quotient
-// of in-range operands that overflows, and the host's last bit.
+// 255, stores the console's word for a zero divisor, and keeps the host's
+// divide everywhere else: 216 rows leave `sat` and 76 leave `unit`. What is
+// left there is a quotient of in-range operands that overflows (FLT_MAX over
+// the smallest normal, 8 rows) and the host's last bit.
 TEST(VuDivUnitConsole, TheDivideUnitsArithmeticLandsAtClampModeFour)
 {
 	for (int mode = 1; mode <= 4; ++mode)
@@ -295,11 +296,11 @@ TEST(VuDivUnitConsole, TheDivideUnitsArithmeticLandsAtClampModeFour)
 
 		if (mode < 4)
 		{
-			// microVU's zero-divisor branch reaches the console word from mode 3,
-			// where mVUclamp2 bounds it back to a number sign-preservingly; the
-			// macro path's q-forms have no operand clamp, so its ceiling waits
-			// for the model.
-			EXPECT_EQ(s.macro.sat, mode < 3 ? 224 : 218);
+			// Both zero-divisor branches reach the console word from mode 3:
+			// microVU's, where mVUclamp2 bounds it back to a number
+			// sign-preservingly, and the macro path's, whose Q forms take it
+			// through the range check.
+			EXPECT_EQ(s.macro.sat, mode < 3 ? 224 : 8);
 			EXPECT_EQ(s.micro.sat, mode < 3 ? 176 : 14);
 			EXPECT_EQ(s.macro.unit, mode < 3 ? 86 : 10);
 			EXPECT_EQ(s.micro.unit, 82);
@@ -313,6 +314,52 @@ TEST(VuDivUnitConsole, TheDivideUnitsArithmeticLandsAtClampModeFour)
 		EXPECT_EQ(s.macro.ok, static_cast<int>(std::size(kVursCases)));
 		EXPECT_EQ(s.micro.ok, 422);
 	}
+}
+
+// From vuClampMode 3 the macro path's zero-divisor arm stores the console's
+// word. Every zero-divisor row of the capture, VDIV and VRSQRT, a nonzero
+// dividend of either sign over a zero of either sign and 0/0, gets the
+// console's Q and STATUS at mode 3, and the interpreter gives the same Q. At
+// mode 2 the same rows keep the ceiling a binade low, with the console's sign.
+TEST(VuDivUnitConsole, ZeroDivisorsGiveTheConsolesQFromClampModeThree)
+{
+	int rows = 0;
+	bool seen[2][2][2][2] = {}; // RSQRT, zero dividend, dividend sign, divisor sign
+	for (const VursCase& c : kVursCases)
+	{
+		if (c.op == VURS_SQRT || (c.ft & 0x7F800000u) != 0)
+			continue;
+		SCOPED_TRACE(c.tag);
+
+		EeRecTestHarness h3;
+		h3.SetVu0ClampMode(3);
+		BuildMacro(h3, c);
+		h3.RunJitNoDiff();
+		EXPECT_EQ(h3.GetGprJit(kRQ), c.q) << "[macro jit, mode 3] Q";
+		EXPECT_EQ(h3.GetGprJit(kRStatus) & 0xFFFu, c.status) << "[macro jit, mode 3] STATUS";
+
+		EeRecTestHarness hi;
+		BuildMacro(hi, c);
+		hi.RunInterpOnly();
+		EXPECT_EQ(hi.GetGprInterp(kRQ), c.q) << "[macro interp] Q";
+
+		EeRecTestHarness h2;
+		h2.SetVu0ClampMode(2);
+		BuildMacro(h2, c);
+		h2.RunJitNoDiff();
+		EXPECT_EQ(h2.GetGprJit(kRQ), (c.q & 0x80000000u) | 0x7F7FFFFFu) << "[macro jit, mode 2] Q";
+
+		seen[c.op == VURS_RSQRT][(c.fs & 0x7F800000u) == 0][c.fs >> 31][c.ft >> 31] = true;
+		++rows;
+	}
+	EXPECT_EQ(rows, 210);
+	for (int op = 0; op < 2; op++)
+		for (int zero = 0; zero < 2; zero++)
+			for (int fsSign = 0; fsSign < 2; fsSign++)
+				for (int ftSign = 0; ftSign < 2; ftSign++)
+					EXPECT_TRUE(seen[op][zero][fsSign][ftSign])
+						<< (op ? "VRSQRT" : "VDIV") << (zero ? " zero" : " nonzero") << " dividend, signs "
+						<< fsSign << ftSign << ": no row in the capture";
 }
 
 // The two ops' saturated quotients take their sign by different rules, and the

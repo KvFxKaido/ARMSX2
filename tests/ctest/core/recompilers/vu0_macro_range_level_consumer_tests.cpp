@@ -425,6 +425,93 @@ TEST(Vu0MacroRangeLevelConsumers, EveryConsumerMatchesTheInterpreterAtModeThree)
 		ADD_FAILURE() << diffs[i];
 }
 
+// A zero divisor at mode 3 leaves the console's Q, 0x7FFFFFFF with the
+// quotient's sign, a word in exponent 255. The Q forms that read it in the
+// same block take it as the number it is, as the interpreter does: zero times
+// Q is a zero, not a NaN or FLT_MAX.
+TEST(Vu0MacroRangeLevelConsumers, AZeroDivisorsQFeedsTheQFormsAtModeThree)
+{
+	constexpr u32 kDividend = 1, kDivisor = 2, kSrc = 7, kMaddDest = 8;
+	struct Div
+	{
+		const char* name;
+		u32 word;
+		u32 fs, ft;
+	};
+	const Div kDivs[] = {
+		{"DIV +1/+0", VDIV_C2(0, 0, kDividend, kDivisor), 0x3F800000u, 0x00000000u},
+		{"DIV +1/-0", VDIV_C2(0, 0, kDividend, kDivisor), 0x3F800000u, 0x80000000u},
+		{"DIV -1/+0", VDIV_C2(0, 0, kDividend, kDivisor), 0xBF800000u, 0x00000000u},
+		{"DIV -1/-0", VDIV_C2(0, 0, kDividend, kDivisor), 0xBF800000u, 0x80000000u},
+		{"DIV 0/0", VDIV_C2(0, 0, kDividend, kDivisor), 0x00000000u, 0x00000000u},
+		{"RSQRT +1/+0", VRSQRT_C2(0, 0, kDividend, kDivisor), 0x3F800000u, 0x00000000u},
+		{"RSQRT -1/-0", VRSQRT_C2(0, 0, kDividend, kDivisor), 0xBF800000u, 0x80000000u},
+		{"RSQRT 0/0", VRSQRT_C2(0, 0, kDividend, kDivisor), 0x00000000u, 0x00000000u},
+	};
+	// Lanes x and y are zeros of both signs, z and w ordinary numbers.
+	constexpr u32 kSrcWords[4] = {0x00000000u, 0x80000000u, 0x3F800000u, 0xC0000000u};
+	constexpr u32 kAcc[4] = {0x3F800000u, 0xBF800000u, 0x40400000u, 0x00000000u};
+
+	struct Out
+	{
+		u32 q, mul[4], add[4], madd[4];
+	};
+	auto run = [&](const Div& d, int mode) {
+		EeRecTestHarness h;
+		if (mode >= 0)
+			h.SetVu0ClampMode(mode);
+		h.EnableVu0Capture();
+		h.EnableCop1();
+		h.SeedVu0VfBits(kDividend, d.fs, d.fs, d.fs, d.fs);
+		h.SeedVu0VfBits(kDivisor, d.ft, d.ft, d.ft, d.ft);
+		h.SeedVu0VfBits(kSrc, kSrcWords[0], kSrcWords[1], kSrcWords[2], kSrcWords[3]);
+		h.SeedVu0AccBits(kAcc[0], kAcc[1], kAcc[2], kAcc[3]);
+		h.LoadProgram({d.word, VMULq_C2(0xF, kVfD, kSrc), VADDq_C2(0xF, kVfE, kSrc), VMADDq_C2(0xF, kMaddDest, kSrc),
+			CFC2(rQ, REG_Q), QMFC2(rD, kVfD), QMFC2(rE, kVfE), QMFC2(rP, kMaddDest)});
+		Out o{};
+		if (mode < 0)
+		{
+			h.RunInterpOnly();
+			o.q = h.GetGprInterp(rQ);
+			Quad(o.mul, h.GetGpr64Interp(rD), h.GetGprUpper64Interp(rD));
+			Quad(o.add, h.GetGpr64Interp(rE), h.GetGprUpper64Interp(rE));
+			Quad(o.madd, h.GetGpr64Interp(rP), h.GetGprUpper64Interp(rP));
+		}
+		else
+		{
+			h.RunJitNoDiff();
+			o.q = h.GetGprJit(rQ);
+			Quad(o.mul, h.GetGpr64Jit(rD), h.GetGprUpper64Jit(rD));
+			Quad(o.add, h.GetGpr64Jit(rE), h.GetGprUpper64Jit(rE));
+			Quad(o.madd, h.GetGpr64Jit(rP), h.GetGprUpper64Jit(rP));
+		}
+		return o;
+	};
+
+	for (const Div& d : kDivs)
+	{
+		SCOPED_TRACE(d.name);
+		const Out want = run(d, -1);
+		const Out got = run(d, 3);
+		EXPECT_EQ(want.q & 0x7FFFFFFFu, 0x7FFFFFFFu) << "interpreter Q";
+		EXPECT_EQ(got.q, want.q) << "Q";
+		// +0 + Q is Q: the Q forms read the quotient of the same block.
+		EXPECT_EQ(want.add[0], want.q) << "interpreter ADDq.x";
+		for (int l = 0; l < 4; l++)
+		{
+			SCOPED_TRACE(::testing::Message() << "lane " << "xyzw"[l]);
+			EXPECT_EQ(got.mul[l], want.mul[l]) << "MULq";
+			EXPECT_EQ(got.add[l], want.add[l]) << "ADDq";
+			EXPECT_EQ(got.madd[l], want.madd[l]) << "MADDq";
+		}
+		for (int l : {0, 1})
+		{
+			EXPECT_EQ(got.mul[l] & 0x7FFFFFFFu, 0u) << "MULq." << "xyzw"[l] << ": zero times Q";
+			EXPECT_EQ(got.madd[l], kAcc[l]) << "MADDq." << "xyzw"[l] << ": ACC plus zero times Q";
+		}
+	}
+}
+
 // For the record: each case at modes 2 and 3 beside the interpreter, one line
 // per output lane (or per Q, or per clip flag), with the vf3 words it read.
 TEST(Vu0MacroRangeLevelConsumers, DISABLED_PrintModesTwoAndThree)

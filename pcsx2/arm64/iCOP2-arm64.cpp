@@ -3422,6 +3422,16 @@ static bool cop2ExactDivUnit()
 	return CHECK_VU_EXACT(0);
 }
 
+/*	A zero divisor's Q is the console's 0x7FFFFFFF with the quotient's sign,
+	a word in exponent 255. It is stored where the FMACs that read Q take such
+	a word as the number it is: at vuClampMode 3 through the range check
+	(cop2RangeChecked) and at 4 through the exact model. Below mode 3 they do
+	not read such words as numbers, so Q keeps the sign-matched FLT_MAX there. */
+static bool cop2ZeroDivisorConsoleWord()
+{
+	return cop2ExactDivUnit() || cop2RangeChecked();
+}
+
 /*	vuClampMode 3 lets the FMACs write words in exponent 255
 	(cop2RangeChecked), and the host's Fdiv and Fsqrt read those as infinities
 	and NaNs. The clamp after them turns a NaN into +FLT_MAX whatever its sign,
@@ -3487,12 +3497,12 @@ void recCOP2_VDIV()
 	{
 		armAsm->Ldr(a64::w1, armVU0Mem(&VU0.VF[_Fs_cop2].UL[fsf]));
 
-		// The console word goes out only where the FMAC models it (mVU_DIV's
-		// zero path). Written before the flag temps claim w1 and w2; RWSCRATCH
-		// is free until the statusflag load past the Csel.
+		// The console word goes out only where the FMACs can read it
+		// (cop2ZeroDivisorConsoleWord). Written before the flag temps claim w1
+		// and w2; RWSCRATCH is free until the statusflag load past the Csel.
 		armAsm->Eor(a64::w3, a64::w1, a64::w2);
 		armAsm->And(a64::w3, a64::w3, 0x80000000);
-		if (cop2ExactDivUnit())
+		if (cop2ZeroDivisorConsoleWord())
 		{
 			armAsm->Orr(a64::w3, a64::w3, 0x7FFFFFFF);
 		}
@@ -3662,8 +3672,9 @@ void recCOP2_VRSQRT()
 	{
 		armAsm->Ldr(a64::w1, armVU0Mem(&VU0.VF[_Fs_cop2].UL[fsf]));
 		armAsm->And(a64::w2, a64::w1, 0x80000000);
-		// w3, not RWSCRATCH: the status word is live across this.
-		if (cop2ExactDivUnit())
+		// w3, not RWSCRATCH: the status word is live across this. The console
+		// word as in VDIV.
+		if (cop2ZeroDivisorConsoleWord())
 		{
 			armAsm->Orr(a64::w2, a64::w2, 0x7FFFFFFF);
 		}
