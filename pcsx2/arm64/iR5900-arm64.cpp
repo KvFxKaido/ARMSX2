@@ -2744,14 +2744,31 @@ u32 recTestColdIslandBodiesEmitted()
 }
 #endif
 
-void recEmitColdIslandBranch(a64::Condition cond, std::function<void()> body)
+// True while recEmitColdSideExits compiles side-exit bodies into the cold
+// arena, where an island would have no hot block to hang from.
+static bool s_emittingColdSideExits = false;
+
+static void recEmitColdIsland(const std::function<void(a64::Label*)>& toIsland, std::function<void()> body)
 {
+	// A side exit compiles only an unswapped delay slot, and TrySwapDelaySlot
+	// always swaps the COP1 and COP2 arithmetic that asks for islands.
+	pxAssertRel(!s_emittingColdSideExits, "cold island requested while compiling a side exit");
 	ColdIsland x;
 	x.label = std::make_unique<a64::Label>();
 	x.body = std::move(body);
-	armAsm->B(x.label.get(), cond);
+	toIsland(x.label.get());
 	x.resume = armGetCurrentCodePointer();
 	s_coldIslands.push_back(std::move(x));
+}
+
+void recEmitColdIslandBranch(a64::Condition cond, std::function<void()> body)
+{
+	recEmitColdIsland([cond](a64::Label* l) { armAsm->B(l, cond); }, std::move(body));
+}
+
+void recEmitColdIslandCbz(const a64::Register& rt, std::function<void()> body)
+{
+	recEmitColdIsland([rt](a64::Label* l) { armAsm->Cbz(rt, l); }, std::move(body));
 }
 
 // Emit the per-exit islands after the block tail (still inside the hot
@@ -2837,6 +2854,7 @@ static void recEmitColdSideExits()
 
 	armSetAsmPtr(s_coldPtr, s_coldPtrEnd - s_coldPtr + _64kb, &s_eeConstantPool);
 	armStartBlock();
+	s_emittingColdSideExits = true;
 	for (int k = 0; k < n; k++)
 	{
 		SuperblockSideExit& x = s_sideExits[k];
@@ -2851,6 +2869,7 @@ static void recEmitColdSideExits()
 		recEmitSideExitTail(x.branchTo);
 		x.label.reset();
 	}
+	s_emittingColdSideExits = false;
 	for (ColdIsland& x : s_coldIslands)
 	{
 		x.cold = armGetCurrentCodePointer();
