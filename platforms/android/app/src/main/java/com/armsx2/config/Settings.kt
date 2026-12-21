@@ -1210,7 +1210,7 @@ data class Settings(
         // 0..5 — the upper bound is the LAST aspect index, so adding a ratio means widening this
         // too. Left at 4 it silently sent 10:7 to the core no matter what the picker showed, which
         // is the worst version of this bug: the UI looks correct and nothing happens.
-        NativeApp.setAspectRatio(output.aspectRatio.coerceIn(0, 8))
+        NativeApp.setAspectRatio(com.armsx2.runtime.TvAspect.effective(output.aspectRatio).coerceIn(0, 8))
         NativeApp.setFmvAspectRatio(output.fmvAspectRatio.coerceIn(0, 8))
         NativeApp.renderTvShader(graphics.tvShader.coerceIn(0, 7))
         NativeApp.renderShadeBoost(
@@ -1775,7 +1775,10 @@ data class Settings(
      *  pokes, no commit. Called by [applyTo]. Keep the key list in sync with
      *  Pcsx2Config::GSOptions::LoadSave. */
     private fun writeGsToNative() {
-        val aspectRatioName = when (output.aspectRatio.coerceIn(0, 8)) {
+        // A per-game INI export takes the setting as stored, never the TV's value.
+        val aspectRatioIndex = if (emitSink != null) output.aspectRatio
+            else com.armsx2.runtime.TvAspect.effective(output.aspectRatio)
+        val aspectRatioName = when (aspectRatioIndex.coerceIn(0, 8)) {
             0 -> "Stretch"
             2 -> "4:3"
             3 -> "16:9"

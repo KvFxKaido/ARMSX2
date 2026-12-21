@@ -578,6 +578,15 @@ fun AppTab() {
             onChange = { com.armsx2.runtime.TvMode.setEnabled(it) },
         )
 
+        com.armsx2.runtime.TvAspect.load()
+        SegmentedRow(
+            label = str("tvaspect.label"),
+            options = listOf(str("tvaspect.same"), "Stretch", "Auto", "4:3", "16:9", "10:7", "21:9", "20:9", "19.5:9"),
+            selectedIndex = com.armsx2.runtime.TvAspect.value.intValue + 1,
+            description = str("tvaspect.desc"),
+            onChange = { com.armsx2.runtime.TvAspect.set(it - 1) },
+        )
+
         ToggleRow(
             label = str("secondScreen.label"),
             value = com.armsx2.SecondScreen.enabled.value,

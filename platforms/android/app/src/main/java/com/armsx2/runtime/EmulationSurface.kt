@@ -101,6 +101,7 @@ class EmulationSurface(context: Context, private val isTv: Boolean = false) :
         applyFrameRatePreference()
         pushDisplayCutoutInset(width, height)
         pushCameraRotation()
+        TvAspect.refresh()
         NativeApp.onNativeSurfaceChanged(holder.surface, width, height)
     }
 
