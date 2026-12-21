@@ -3,13 +3,16 @@
 # Builds the GitHub flavour as com.armsx2.lab ("ARMSX2 Lab") so it installs beside the stable and
 # nightly apps. Signed with a debug key that is cached between runs, so a later build installs over
 # an earlier one.
+#
+# One branch only. An Actions cache is visible to the branch that made it and to the default
+# branch, so a build from any other branch would make a new key, and its APK would not install
+# over the last one. Fast-forward this branch to whatever should be built.
 name: Lab test build
 
 on:
-  workflow_dispatch:
   push:
     branches:
-      - 'lab/**'
+      - 'lab/tv-off-test-build'
 
 permissions:
   contents: read
